@@ -1,0 +1,140 @@
+# =============================================================================
+#  Imago — local development stack
+#
+#    docker compose up -d                   app, nginx, node, mysql
+#    docker compose --profile mail up -d    also the Mailpit mail catcher
+#    docker compose down                    stop (named volumes survive)
+#
+#  http://localhost:8085. Ports are offset from yhn-dev-side's stack (8082, 3310,
+#  5173), arcadia's (8083, 3311, 5174, 8026) and intelcrypt's (8084, 3312, 5175,
+#  8027), so all four run at once. See DOCKER.md for the first run.
+# =============================================================================
+
+# What every PHP container reads instead of `.env`'s host-oriented values. Real
+# environment variables win over `.env`, so `.env` stays usable outside Docker
+# (Herd, on SQLite).
+x-app-env: &app-env
+    APP_URL: http://localhost:${APP_PORT:-8085}
+    DB_CONNECTION: mysql
+    DB_HOST: mysql
+    DB_PORT: 3306
+    DB_DATABASE: ${DB_DATABASE:-imago}
+    DB_USERNAME: ${DB_USERNAME:-imago_app}
+    DB_PASSWORD: ${DB_PASSWORD:-imago}
+    # No worker runs in this stack, as in production.
+    QUEUE_CONNECTION: sync
+    MAIL_MAILER: ${MAIL_MAILER:-smtp}
+    MAIL_HOST: ${MAIL_HOST:-mailpit}
+    MAIL_PORT: ${MAIL_PORT:-1025}
+
+services:
+    # ---- PHP-FPM: the Laravel application --------------------------------
+    app:
+        build:
+            context: .
+            target: dev
+        image: imago-dev
+        container_name: imago_app
+        restart: unless-stopped
+        environment: *app-env
+        volumes:
+            - .:/var/www:delegated
+        networks:
+            - imago_net
+        depends_on:
+            mysql:
+                condition: service_healthy
+
+    # ---- Nginx: the HTTP entrypoint ---------------------------------------
+    nginx:
+        image: nginx:alpine
+        container_name: imago_nginx
+        restart: unless-stopped
+        ports:
+            - '${APP_PORT:-8085}:80'
+        volumes:
+            - .:/var/www:delegated
+            - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+        networks:
+            - imago_net
+        depends_on:
+            - app
+
+    # ---- Node: Vite dev server, builds, and the gate -----------------------
+    #  Idle by design — you exec into it:
+    #    docker compose exec node npm run dev
+    #    docker compose exec node composer ci:check
+    #  The app's image, not `node:22`: Wayfinder's Vite plugin runs `php artisan`,
+    #  and the gate runs PHP and Node in one script.
+    node:
+        image: imago-dev
+        container_name: imago_node
+        working_dir: /var/www
+        environment:
+            <<: *app-env
+            VITE_PORT: ${VITE_PORT:-5176}
+        ports:
+            - '${VITE_PORT:-5176}:${VITE_PORT:-5176}'
+        volumes:
+            - .:/var/www:delegated
+            # Its own node_modules: vite-plus, oxlint, Lightning CSS and Tailwind's oxide
+            # ship one native binary per platform, so the Mac's install cannot load in Linux.
+            - imago_node_modules:/var/www/node_modules
+        networks:
+            - imago_net
+        depends_on:
+            - app
+        tty: true
+        command: ['sh', '-c', 'tail -f /dev/null']
+
+    # ---- MySQL: 8.4, the version the platform runs -------------------------
+    #  root, the app's own user and a read-only agent_ro, as on the server
+    #  (docker/mysql/01-users.sh, first start only).
+    mysql:
+        image: mysql:8.4
+        container_name: imago_mysql
+        restart: unless-stopped
+        ports:
+            - '${DB_FORWARD_PORT:-3313}:3306'
+        environment:
+            MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-root}
+            MYSQL_DATABASE: ${DB_DATABASE:-imago}
+            DB_USERNAME: ${DB_USERNAME:-imago_app}
+            DB_PASSWORD: ${DB_PASSWORD:-imago}
+            AGENT_RO_PASSWORD: ${AGENT_RO_PASSWORD:-agent_ro}
+        volumes:
+            - imago_mysql_data:/var/lib/mysql
+            - ./docker/mysql/01-users.sh:/docker-entrypoint-initdb.d/01-users.sh:ro
+            - ./docker/mysql/agent-ro-grants:/usr/local/bin/agent-ro-grants:ro
+        healthcheck:
+            test:
+                [
+                    'CMD-SHELL',
+                    'mysqladmin ping -h 127.0.0.1 -uroot -p"$$MYSQL_ROOT_PASSWORD" --silent',
+                ]
+            interval: 10s
+            timeout: 5s
+            retries: 10
+            start_period: 30s
+        networks:
+            - imago_net
+
+    # ---- Mailpit: optional mail catcher --------------------------------------
+    #  docker compose --profile mail up -d  →  http://localhost:8028
+    mailpit:
+        image: axllent/mailpit
+        container_name: imago_mailpit
+        restart: unless-stopped
+        profiles: ['mail']
+        ports:
+            - '${MAIL_UI_PORT:-8028}:8025'
+        networks:
+            - imago_net
+
+volumes:
+    imago_mysql_data:
+    imago_node_modules:
+
+networks:
+    imago_net:
+        driver: bridge

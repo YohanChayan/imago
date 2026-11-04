@@ -1,0 +1,66 @@
+# =============================================================================
+#  Imago — production stack, for a host running the shared platform: one Caddy
+#  on the external `edge` network, one MySQL on the external `db` network. The
+#  same shape as arcadia's, intelcrypt's and yhn-dev-side's. See DOCKER.md
+#  § Production.
+#
+#    docker compose -f compose.prod.yml build
+#    docker compose -f compose.prod.yml up -d
+#
+#  No service publishes a port: Docker bypasses the host firewall, so a
+#  `ports:` line here would be public. Caddy reaches `imago-web` over `edge`;
+#  nothing else joins `edge`.
+#
+#  Service names are prefixed: every stack on the host shares `edge` and `db`,
+#  and each service name becomes a DNS name on every network it joins.
+#
+#  No queue worker and no scheduler: nothing is queued (QUEUE_CONNECTION=sync)
+#  and nothing is scheduled. Add them, as intelcrypt's stack has them, when
+#  either becomes real.
+# =============================================================================
+
+name: imago
+
+services:
+    # ---- PHP-FPM ---------------------------------------------------------
+    im-app:
+        image: imago-app
+        build:
+            context: .
+            target: prod
+        restart: unless-stopped
+        user: www-data
+        env_file: .env
+        mem_limit: 512m
+        volumes:
+            - storage:/var/www/storage
+        networks:
+            - internal
+            - db
+
+    # ---- nginx: the only service Caddy talks to --------------------------
+    im-web:
+        image: imago-web
+        build:
+            context: .
+            target: web
+        container_name: imago-web
+        restart: unless-stopped
+        mem_limit: 64m
+        volumes:
+            - storage:/var/www/storage:ro
+        networks:
+            - internal
+            - edge
+        depends_on:
+            - im-app
+
+volumes:
+    storage:
+
+networks:
+    internal: {}
+    edge:
+        external: true
+    db:
+        external: true

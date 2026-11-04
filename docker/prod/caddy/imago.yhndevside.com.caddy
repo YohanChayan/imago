@@ -1,0 +1,12 @@
+# Production. Copy to /srv/platform/caddy/sites/ on the server, then reload Caddy. Point the DNS
+# record at the host first, so the first certificate attempt does not fail and back off.
+#
+# The HSTS header is the one every yhndevside.com host sends, with `includeSubDomains`, so a
+# subdomain is held to HTTPS by browsers already.
+imago.yhndevside.com {
+	encode zstd gzip
+
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+
+	reverse_proxy imago-web:80
+}
